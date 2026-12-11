@@ -45,7 +45,7 @@ enum UpdateInstaller {
     guard release.isNewer(than: current), let dmgURL = release.dmg, let signatureURL = release.signature else {
       throw UpdateError.cannotInstall("このリリースには署名がありません。")
     }
-    let session = URLSession(configuration: configuration)
+    let session = URLSession.withoutTraces(timeout: 30)
     defer { session.finishTasksAndInvalidate() }
 
     await progress("署名を確かめています…", nil)
@@ -109,14 +109,6 @@ enum UpdateInstaller {
     """
 
   // MARK: - 内部
-
-  private static var configuration: URLSessionConfiguration {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.timeoutIntervalForRequest = 30
-    configuration.httpCookieStorage = nil
-    configuration.urlCache = nil
-    return configuration
-  }
 
   private static func download(_ url: URL, limit: Int, session: URLSession) async throws -> Data {
     let data: Data, response: URLResponse

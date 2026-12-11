@@ -128,9 +128,7 @@ struct UpdateView: View {
 
   /// 保存していない変更があれば先に保存し、保存できなければ止める（エラーは金庫の画面に出る）
   private func restart() {
-    if session.isDirty { session.save() }
-    guard !session.isDirty else { return }
-    checker.restartToInstall()
+    Task { if await session.saveNow() { checker.restartToInstall() } }
   }
 
   /// 手で入れてもらう。DMG をダウンロードして置き換える

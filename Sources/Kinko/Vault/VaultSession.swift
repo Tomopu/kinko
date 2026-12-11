@@ -2,7 +2,6 @@ import AppKit
 import KinkoCore
 import LocalAuthentication
 import Observation
-import UniformTypeIdentifiers
 
 /// 金庫ファイル 1 つを開いて編集する間の状態。平文はこのオブジェクトのメモリ上にだけ置き、ディスクには暗号文しか書かない
 @MainActor @Observable
@@ -30,7 +29,6 @@ final class VaultSession {
     var fromSettings: Bool
   }
 
-  static let fileType = UTType(filenameExtension: "kinko", conformingTo: .data) ?? .data
   /// Touch ID だけで開ける期間。過ぎたら一度パスワードで開いてもらう（パスワードを忘れないように）
   static let touchIDValidity: TimeInterval = 7 * 24 * 60 * 60
 
@@ -41,6 +39,8 @@ final class VaultSession {
   /// 平文がほかのアプリから読めるようにならないよう、システムのクリップボードには入れない
   private(set) var copiedItem: WorkspaceItem.ID?
   private(set) var isDirty = false
+  /// 裏で保存している最中
+  private(set) var isSaving = false
   private(set) var isBusy = false
   var errorMessage: String?
   /// 最初の画面に出す知らせ（パスワードを間違え続けて金庫を消したときなど）
@@ -54,29 +54,32 @@ final class VaultSession {
 
   /// パスワードを何回続けて間違えたら金庫のファイルを消すか。nil なら消さない
   var eraseLimit: Int? {
-    didSet { defaults.set(eraseLimit ?? 0, forKey: Self.eraseLimitKey) }
+    didSet { records.eraseLimit = eraseLimit }
   }
   /// 開こうとしている金庫を、あと何回間違えると消すか（消さない設定か、まだ間違えていなければ nil）
   private(set) var remainingBeforeErase: Int?
+  /// 開いている金庫を Touch ID で開けるか（鍵のファイルは見張れないので、変えたときに読み直す）
+  private(set) var isTouchIDEnabled = false
 
   private var vault: UnlockedVault?
-  private let defaults: UserDefaults
+  private let records: UnlockRecords
   let deviceKeys: DeviceKeyStore
-  private static let eraseLimitKey = "eraseAfterFailedUnlocks"
-  private static let attemptsKey = "unlockAttempts"
-  private static let passwordUnlockedKey = "passwordUnlockedAt"
+  private let writer = VaultWriter()
+  /// 中身を変えるたびに増える番号。保存し終えたとき、保存を始めてから変わっていなければ「保存済み」にする
+  private var revision = 0
+  /// 開くたび・ロックするたびに増える番号。ロックのあとに終わった古い保存が、次に開いた金庫の状態を変えないように
+  private var generation = 0
+  /// 裏で走っている保存（同じ中身の保存を重ねて始めないように）
+  private var pendingSave: (revision: Int, task: Task<Bool, Never>)?
 
   init(defaults: UserDefaults = .standard, deviceKeys: DeviceKeyStore = .standard) {
-    self.defaults = defaults
+    records = UnlockRecords(defaults: defaults)
     self.deviceKeys = deviceKeys
-    let limit = defaults.integer(forKey: Self.eraseLimitKey)
-    eraseLimit = limit > 0 ? limit : nil
+    eraseLimit = records.eraseLimit
   }
 
   /// 開いている金庫の守り方（開いていなければ nil）
   var protection: UnlockedVault.Protection? { vault?.protection }
-  /// 開いている金庫を Touch ID で開けるか（鍵のファイルは見張れないので、変えたときに読み直す）
-  private(set) var isTouchIDEnabled = false
 
   private func refreshTouchIDState() {
     isTouchIDEnabled = vault.map { deviceKeys.hasTouchID(for: $0.identifier) } ?? false
@@ -85,20 +88,14 @@ final class VaultSession {
   // MARK: - 作る・開く
 
   func chooseNewFile() {
-    let panel = NSSavePanel()
-    panel.allowedContentTypes = [Self.fileType]
-    panel.nameFieldStringValue = "金庫.kinko"
-    guard panel.runModal() == .OK, let url = panel.url else { return }
+    guard let url = FilePanels.newVault() else { return }
     errorMessage = nil
     notice = nil
     phase = .creating(url)
   }
 
   func chooseExistingFile() {
-    let panel = NSOpenPanel()
-    panel.allowedContentTypes = [Self.fileType]
-    panel.allowsMultipleSelection = false
-    guard panel.runModal() == .OK, let url = panel.url else { return }
+    guard let url = FilePanels.existingVault() else { return }
     beginUnlocking(url)
   }
 
@@ -109,13 +106,12 @@ final class VaultSession {
     unlockOptions = UnlockOptions()
     if let file = try? Data(contentsOf: url), let id = try? UnlockedVault.identifier(ofFile: file) {
       let protection = try? UnlockedVault.protection(ofFile: file)
-      let unlockedAt = (defaults.dictionary(forKey: Self.passwordUnlockedKey)?[id] as? Date) ?? .distantPast
       unlockOptions = UnlockOptions(
         protection: protection,
         hasDeviceKey: protection == .deviceBound && deviceKeys.deviceKey(for: id) != nil,
         canUseTouchID: deviceKeys.hasTouchID(for: id) && DeviceKeyStore.isTouchIDAvailable
-          && Date().timeIntervalSince(unlockedAt) < Self.touchIDValidity)
-      if attempts.failures(of: id) > 0 { remainingBeforeErase = attempts.remaining(of: id, limit: eraseLimit) }
+          && Date().timeIntervalSince(records.lastPasswordUnlock(of: id)) < Self.touchIDValidity)
+      if records.attempts.failures(of: id) > 0 { remainingBeforeErase = records.attempts.remaining(of: id, limit: eraseLimit) }
     }
     phase = .unlocking(url)
   }
@@ -139,12 +135,12 @@ final class VaultSession {
       let workspace = Workspace(items: [.file("メモ.md")])
       if let deviceKey { try deviceKeys.save(deviceKey, for: vault.identifier) }
       do {
-        try vault.seal(workspace.encoded()).write(to: url, options: .atomic)
+        try await writer.write(workspace, with: vault, to: url)
       } catch {
         deviceKeys.removeAll(for: vault.identifier)
         throw error
       }
-      recordPasswordUnlock(of: vault.identifier)
+      records.recordPasswordUnlock(of: vault.identifier)
       enterEditing(url: url, vault: vault, workspace: workspace)
       if let code { pendingRecoveryCode = PendingRecoveryCode(code: code, fromSettings: false) }
     }
@@ -159,14 +155,15 @@ final class VaultSession {
       let id = try UnlockedVault.identifier(ofFile: file)
       let deviceKey = deviceKeys.deviceKey(for: id)
       do {
-        let (vault, plaintext) = try await Task.detached {
-          try UnlockedVault.open(file, password: password, deviceKey: deviceKey)
+        let (vault, workspace) = try await Task.detached {
+          let (vault, plaintext) = try UnlockedVault.open(file, password: password, deviceKey: deviceKey)
+          return (vault, try Workspace.decode(plaintext))
         }.value
-        updateAttempts { $0.recordSuccess(of: id) }
-        recordPasswordUnlock(of: id)
-        enterEditing(url: url, vault: vault, workspace: try Workspace.decode(plaintext))
+        records.updateAttempts { $0.recordSuccess(of: id) }
+        records.recordPasswordUnlock(of: id)
+        enterEditing(url: url, vault: vault, workspace: workspace)
       } catch VaultError.authenticationFailed {
-        switch updateAttempts({ $0.recordFailure(of: id, limit: eraseLimit) }) {
+        switch records.updateAttempts({ $0.recordFailure(of: id, limit: eraseLimit) }) {
         case .retry(let remaining):
           remainingBeforeErase = remaining
           errorMessage = VaultError.authenticationFailed.localizedDescription
@@ -188,12 +185,13 @@ final class VaultSession {
       let id = try UnlockedVault.identifier(ofFile: file)
       let deviceKeys = deviceKeys
       let reason = "「\(url.deletingPathExtension().lastPathComponent)」を開く"
-      let (vault, plaintext) = try await Task.detached {
-        try deviceKeys.openWithTouchID(file, vault: id, reason: reason)
+      let (vault, workspace) = try await Task.detached {
+        let (vault, plaintext) = try deviceKeys.openWithTouchID(file, vault: id, reason: reason)
+        return (vault, try Workspace.decode(plaintext))
       }.value
-      updateAttempts { $0.recordSuccess(of: id) }
-      enterEditing(url: url, vault: vault, workspace: try Workspace.decode(plaintext))
-    } catch let error as LAError where error.code == .userCancel || error.code == .appCancel || error.code == .systemCancel {
+      records.updateAttempts { $0.recordSuccess(of: id) }
+      enterEditing(url: url, vault: vault, workspace: workspace)
+    } catch let error as LAError where error.isCancellation {
       // 取り消しただけなら、パスワードで開いてもらう
     } catch {
       errorMessage = "Touch ID で開けませんでした。パスワードで開いてください。"
@@ -209,10 +207,12 @@ final class VaultSession {
     guard validateNewPassword(password, confirmation) else { return }
     await run {
       let file = try Data(contentsOf: url)
-      let (opened, plaintext) = try await Task.detached { try UnlockedVault.open(file, recoveryCode: code) }.value
-      let workspace = try Workspace.decode(plaintext)
+      let (opened, workspace) = try await Task.detached {
+        let (vault, plaintext) = try UnlockedVault.open(file, recoveryCode: code)
+        return (vault, try Workspace.decode(plaintext))
+      }.value
       let (vault, newCode) = try await rekey(opened, password: password, bindToThisMac: true, url: url, workspace: workspace)
-      recordPasswordUnlock(of: vault.identifier)
+      records.recordPasswordUnlock(of: vault.identifier)
       enterEditing(url: url, vault: vault, workspace: workspace)
       if let newCode { pendingRecoveryCode = PendingRecoveryCode(code: newCode, fromSettings: false) }
     }
@@ -222,30 +222,42 @@ final class VaultSession {
     pendingRecoveryCode = nil
   }
 
+  // MARK: - 保存
+
+  /// ⌘S。画面を止めずに裏で保存する。失敗したら errorMessage に出す
   func save() {
-    guard case .editing(let url) = phase, let vault else { return }
-    do {
-      // .atomic は一時ファイルに書いてから置き換える。一時ファイルの中身も暗号文なので平文は残らない
-      try vault.seal(workspace.encoded()).write(to: url, options: .atomic)
-      isDirty = false
-    } catch {
-      errorMessage = error.localizedDescription
+    Task { await saveNow() }
+  }
+
+  /// 今の中身を保存し終えるまで待つ。保存できた（保存するものがなかった）ら true。
+  /// 中身を平文にして暗号化し、書くまでを裏で行う。その間も編集でき、保存のあとに変えた分は未保存のまま残る
+  @discardableResult
+  func saveNow() async -> Bool {
+    if let pendingSave, pendingSave.revision == revision { return await pendingSave.task.value }
+    guard isDirty else { return true }
+    guard case .editing(let url) = phase, let vault else { return false }
+    let snapshot = workspace, revision = revision, generation = generation, writer = writer
+    let task = Task<Bool, Never> {
+      do {
+        try await writer.write(snapshot, with: vault, to: url)
+        if generation == self.generation && revision == self.revision { isDirty = false }
+        return true
+      } catch {
+        if generation == self.generation { errorMessage = error.localizedDescription }
+        return false
+      }
     }
+    pendingSave = (revision, task)
+    isSaving = true
+    let saved = await task.value
+    if pendingSave?.task == task {
+      pendingSave = nil
+      isSaving = false
+    }
+    return saved
   }
 
   // MARK: - 失敗回数と消去
-
-  /// 続けて間違えた回数の記録。金庫ごとに、この Mac の設定に置く
-  private var attempts: UnlockAttempts {
-    get { defaults.data(forKey: Self.attemptsKey).flatMap { try? JSONDecoder().decode(UnlockAttempts.self, from: $0) } ?? UnlockAttempts() }
-    set { defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.attemptsKey) }
-  }
-
-  private func updateAttempts<T>(_ change: (inout UnlockAttempts) -> T) -> T {
-    var attempts = attempts
-    defer { self.attempts = attempts }
-    return change(&attempts)
-  }
 
   /// パスワードを間違え続けた金庫を消して、最初の画面に戻る。
   /// この Mac の鍵を先に消す。この Mac 専用の金庫なら、これでどこかに残ったコピーも、パスワードでは二度と開けなくなる。
@@ -300,7 +312,7 @@ final class VaultSession {
       try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Touch ID で金庫を開けるようにする")
       try deviceKeys.enableTouchID(for: vault)
       keyChangeMessage = "Touch ID で開けるようにしました。"
-    } catch let error as LAError where error.code == .userCancel || error.code == .appCancel || error.code == .systemCancel {
+    } catch let error as LAError where error.isCancellation {
       // 取り消したときは何もしない
     } catch {
       keyChangeError = "Touch ID をオンにできませんでした。\(error.localizedDescription)"
@@ -322,12 +334,14 @@ final class VaultSession {
       keyChangeError = "今のパスワードが違います。"
       return
     }
+    let revision = revision
     do {
       let (changed, code) = try await change()
       self.vault = changed
       refreshTouchIDState()
-      isDirty = false
-      recordPasswordUnlock(of: changed.identifier)
+      // 作り直しの間に変えた分は、まだ保存していない
+      if revision == self.revision { isDirty = false }
+      records.recordPasswordUnlock(of: changed.identifier)
       keyChangeMessage = successMessage
       if let code { pendingRecoveryCode = PendingRecoveryCode(code: code, fromSettings: true) }
     } catch {
@@ -336,7 +350,8 @@ final class VaultSession {
   }
 
   /// 新しい鍵で作り直して保存し、この Mac の鍵を付け替える。古い鍵は、保存できてから消す。
-  /// Touch ID がオンなら、新しいデータ鍵で包み直す（指紋は要らない）
+  /// Touch ID がオンなら、新しいデータ鍵で包み直す（指紋は要らない）。
+  /// 書き込みは裏での保存と同じ順番待ちに並ぶので、古い鍵の保存があとから上書きすることはない
   private func rekey(
     _ vault: UnlockedVault, password: String, bindToThisMac: Bool, url: URL? = nil, workspace: Workspace? = nil
   ) async throws -> (UnlockedVault, RecoveryCode?) {
@@ -345,7 +360,7 @@ final class VaultSession {
     let (changed, code) = try await Task.detached { try vault.rekeyed(password: password, deviceKey: deviceKey) }.value
     if let deviceKey { try deviceKeys.save(deviceKey, for: changed.identifier) }
     do {
-      try changed.seal((workspace ?? self.workspace).encoded()).write(to: url, options: .atomic)
+      try await writer.write(workspace ?? self.workspace, with: changed, to: url)
     } catch {
       deviceKeys.removeAll(for: changed.identifier)
       throw error
@@ -354,12 +369,6 @@ final class VaultSession {
     deviceKeys.removeAll(for: vault.identifier)
     if hadTouchID { try? deviceKeys.enableTouchID(for: changed) }
     return (changed, code)
-  }
-
-  private func recordPasswordUnlock(of id: String) {
-    var dates = defaults.dictionary(forKey: Self.passwordUnlockedKey) ?? [:]
-    dates[id] = Date()
-    defaults.set(dates, forKey: Self.passwordUnlockedKey)
   }
 
   private func validateNewPassword(
@@ -388,7 +397,7 @@ final class VaultSession {
   func setText(_ text: String, of id: WorkspaceItem.ID) {
     guard workspace.item(id)?.text != text else { return }
     workspace.setText(text, for: id)
-    isDirty = true
+    markEdited()
   }
 
   func workbook(of id: WorkspaceItem.ID) -> Workbook {
@@ -398,7 +407,7 @@ final class VaultSession {
   func setWorkbook(_ workbook: Workbook, of id: WorkspaceItem.ID) {
     guard let item = workspace.item(id), item.isSheet, item.sheet != workbook else { return }
     workspace.setSheet(workbook, for: id)
-    isDirty = true
+    markEdited()
   }
 
   /// 選んでいる場所に置いたときの、かぶらない名前
@@ -459,7 +468,7 @@ final class VaultSession {
     let before = workspace
     do {
       try change(&workspace)
-      if workspace != before { isDirty = true }
+      if workspace != before { markEdited() }
       errorMessage = nil
       return true
     } catch {
@@ -468,19 +477,18 @@ final class VaultSession {
     }
   }
 
+  private func markEdited() {
+    isDirty = true
+    revision += 1
+  }
+
   // MARK: - 読み込みと書き出し
 
   /// 金庫の外のファイルやフォルダを読み込む。元のファイルは消さない
   func importFiles() {
     guard case .editing = phase else { return }
-    let panel = NSOpenPanel()
-    panel.canChooseFiles = true
-    panel.canChooseDirectories = true
-    panel.allowsMultipleSelection = true
-    panel.prompt = "読み込む"
-    panel.message = "テキスト・Markdown・CSV・Excel（.xlsx）を読み込めます。元のファイルは暗号化されないまま残るので、不要なら自分で削除してください。"
-    guard panel.runModal() == .OK else { return }
-    let urls = panel.urls
+    let urls = FilePanels.imports()
+    guard !urls.isEmpty else { return }
     Task { await importItems(from: urls) }
   }
 
@@ -515,33 +523,12 @@ final class VaultSession {
     let item =
       selection.flatMap { workspace.item($0) }
       ?? .folder(url.deletingPathExtension().lastPathComponent, children: workspace.items)
-    let warning = "書き出したファイルは暗号化されません。ほかのアプリやバックアップ、Spotlight からも読めるようになります。"
     do {
       if item.isFolder {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.prompt = "ここに書き出す"
-        panel.message = "「\(item.name)」を選んだ場所にフォルダごと書き出します。" + warning
-        guard panel.runModal() == .OK, let directory = panel.url else { return }
-        var target = directory.appendingPathComponent(item.name)
-        var number = 2
-        while FileManager.default.fileExists(atPath: target.path) {
-          target = directory.appendingPathComponent("\(item.name) \(number)")
-          number += 1
-        }
+        guard let target = FilePanels.exportFolder(named: item.name) else { return }
         try FileTransfer.export(item, to: target)
       } else {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = FileTransfer.exportName(for: item)
-        panel.canCreateDirectories = true
-        panel.message = item.isSheet
-          ? warning + "名前を .csv にすると、最初のシートだけを CSV で書き出します。" : warning
-        if item.isSheet {
-          panel.allowedContentTypes = [UTType(filenameExtension: "xlsx") ?? .data, .commaSeparatedText, .tabSeparatedText]
-        }
-        guard panel.runModal() == .OK, let target = panel.url else { return }
+        guard let target = FilePanels.exportFile(item) else { return }
         // 保存パネルで上書きを確認済みなので、ここでは上書きする
         try FileTransfer.exportData(for: item, as: target.lastPathComponent).write(to: target, options: .atomic)
       }
@@ -553,8 +540,12 @@ final class VaultSession {
 
   // MARK: - ロック
 
-  /// 鍵と平文を手放して最初の画面に戻る。保存していない変更は捨てる
+  /// 鍵と平文を手放して最初の画面に戻る。保存していない変更は捨てる。
+  /// 裏で走っている保存は、そのまま最後まで書く（書くのは暗号文だけ）
   func lock() {
+    generation += 1
+    pendingSave = nil
+    isSaving = false
     vault = nil
     isTouchIDEnabled = false
     keyChangeError = nil
@@ -581,6 +572,7 @@ final class VaultSession {
   }
 
   private func enterEditing(url: URL, vault: UnlockedVault, workspace: Workspace) {
+    generation += 1
     self.vault = vault
     self.workspace = workspace
     selection = workspace.items.first { !$0.isFolder }?.id
@@ -598,6 +590,11 @@ final class VaultSession {
     self.workspace = workspace
     self.selection = selection
     self.isDirty = isDirty
+  }
+
+  /// 開発用：保存を試すため、鍵をつけて編集中にする
+  func previewEditing(_ url: URL, vault: UnlockedVault, workspace: Workspace) {
+    enterEditing(url: url, vault: vault, workspace: workspace)
   }
   #endif
 
@@ -620,4 +617,9 @@ extension VaultSession.Phase {
     case .creating(let url), .unlocking(let url), .recovering(let url), .editing(let url): url
     }
   }
+}
+
+extension LAError {
+  /// 本人が取り消した（またはアプリやシステムが取り下げた）。エラーとして見せない
+  var isCancellation: Bool { code == .userCancel || code == .appCancel || code == .systemCancel }
 }

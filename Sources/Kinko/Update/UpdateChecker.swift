@@ -148,11 +148,7 @@ final class UpdateChecker {
 
   /// クッキーもキャッシュも残さない接続で、最新のリリースを取る
   private static func fetchLatest(repository: String, current: AppVersion) async throws -> Release {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.timeoutIntervalForRequest = 15
-    configuration.httpCookieStorage = nil
-    configuration.urlCache = nil
-    let session = URLSession(configuration: configuration)
+    let session = URLSession.withoutTraces(timeout: 15)
     defer { session.finishTasksAndInvalidate() }
 
     var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!)
@@ -170,5 +166,16 @@ final class UpdateChecker {
     // リリースの情報はふつう数 KB。大きすぎる答えは読まない
     guard data.count <= 1_000_000 else { throw UpdateError.unreadable }
     return try Release.decode(data)
+  }
+}
+
+extension URLSession {
+  /// クッキーもキャッシュも残さない接続（更新の確認とダウンロードで使う）。使い終わったら finishTasksAndInvalidate する
+  static func withoutTraces(timeout: TimeInterval) -> URLSession {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForRequest = timeout
+    configuration.httpCookieStorage = nil
+    configuration.urlCache = nil
+    return URLSession(configuration: configuration)
   }
 }

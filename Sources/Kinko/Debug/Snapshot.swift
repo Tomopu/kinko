@@ -84,6 +84,7 @@ enum Snapshot {
     checkDeviceBound(directory: directory)
     checkFeatures(url: url, directory: directory)
     checkSidebar(url: url, directory: directory)
+    checkSaving()
     checkUpdates(directory: directory)
     exit(0)
   }

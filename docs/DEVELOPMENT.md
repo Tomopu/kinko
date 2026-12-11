@@ -55,20 +55,20 @@ open build/Kinko.app
 | 場所 | 役割 |
 |---|---|
 | `Sources/KinkoCore/Vault/` | 金庫の暗号：パスワード → 鍵（`KeyDerivation`、Argon2id）、鍵の 2 段構成と AES-256-GCM（`Vault`）、`.kinko` ファイル形式（`VaultFile`、形式の図はこのファイルの先頭）、新しい金庫のパスワードの規則（`PasswordPolicy`）、続けて間違えた回数（`UnlockAttempts`）、Secure Enclave の鍵の抽象（`DeviceKey`）、復旧コード（`RecoveryCode`） |
-| `Sources/KinkoCore/Workspace/` | 金庫の中身（フォルダとファイルの木）とその操作（`Workspace`）、金庫の外のファイル・フォルダとの読み込みと書き出し（`FileTransfer`） |
+| `Sources/KinkoCore/Workspace/` | 金庫の中身（フォルダとファイルの木）とその操作（`Workspace`、項目は `WorkspaceItem`）、平文の形と読み戻し（`Workspace+Storage`）、金庫の外のファイル・フォルダとの読み込みと書き出し（`FileTransfer`） |
 | `Sources/KinkoCore/Markdown/` | リストの続け方と「[]」の近道（`MarkdownLists`）、見出し・太字・記号の位置（`MarkdownSpans`、swift-markdown） |
 | `Sources/KinkoCore/Sheet/` | 表の型（`CellAddress` `Sheet` `CellValue` `CellStyle` `NumberFormat`。セルには入力どおりの文字列を持ち、計算結果は持たない）、行・列・セルの挿入と削除と並べ替え（`SheetEdit`）、つまみでの複製（`SheetFill`） |
 | `Sources/KinkoCore/Formula/` | 数式の字句解析・構文解析（`Formula` `FormulaLexer` `FormulaParser`）と計算（`Calculator`、関数は `Calculator+Functions`。Excel と同じ優先順位・型の変換） |
 | `Sources/KinkoCore/FileFormats/` | .xlsx・CSV の読み書き。ZIP（`Zip`）と XML（`XMLScanner`）も自前で解析し、上限つき。.xlsx は書き出し（`XLSX`）、文字列と数式（`XLSX+Text`）、日付（`XLSX+Dates`）、書式（`XLSX+Styles`）、読み込み（`XLSXReader`）に分けている |
 | `Sources/Kinko/App/` | アプリの入口とメニュー（`KinkoApp`）、画面の切り替えとウィンドウの大きさ（`ContentView`）、マウスを重ねたときの名前の札（`HoverLabel`） |
-| `Sources/Kinko/Vault/` | 金庫を開いている間の状態（`VaultSession`。失敗回数での削除・鍵の作り直しもここ）、Secure Enclave の鍵の置き場所と Touch ID（`DeviceKeyStore`）、復旧コードの画面（`RecoveryViews`）、目のボタンつきのパスワード欄（`PasswordField`） |
-| `Sources/Kinko/Settings/` | 設定画面（`SettingsView`。セキュリティ・パスワード変更・表示のタブ。ウィンドウを閉じるための `SettingsWindow`）、パスワードの変更（`ChangePasswordForm`）、守り方の違いの表（`ProtectionComparison`） |
-| `Sources/Kinko/Workspace/` | サイドバーつきの編集画面（`WorkspaceView`）、ドラッグで運ぶ項目（`ItemReference`） |
+| `Sources/Kinko/Vault/` | 金庫を開いている間の状態（`VaultSession`。失敗回数での削除・鍵の作り直し・裏での保存もここ）、ファイルへの順番どおりの書き込み（`VaultWriter`）、開いた記録と間違えた回数（`UnlockRecords`）、ファイルを選ぶパネル（`FilePanels`）、Secure Enclave の鍵の置き場所と Touch ID（`DeviceKeyStore`）、復旧コードの画面（`RecoveryViews`）、目のボタンつきのパスワード欄（`PasswordField`） |
+| `Sources/Kinko/Settings/` | 設定画面（`SettingsView`。パスワード変更・表示のタブ。セキュリティのタブは `SecuritySettings`。ウィンドウを閉じるための `SettingsWindow`）、パスワードの変更（`ChangePasswordForm`）、守り方の違いの表（`ProtectionComparison`） |
+| `Sources/Kinko/Workspace/` | サイドバーつきの編集画面（`WorkspaceView`）、サイドバーの行（`WorkspaceSidebar`。フォルダ名のクリックで開け閉めする）、ドラッグで運ぶ項目（`ItemReference`） |
 | `Sources/Kinko/Update/` | 「アップデートを確認…」（`UpdateChecker` `UpdateView`）と自動の入れ替え（`UpdateInstaller`）。版の比べ方とリリースの読み取りは `Sources/KinkoCore/Update/Release.swift`、署名つきの書き付けは `UpdateManifest.swift` |
 | `Sources/KinkoRelease/` | 配る人だけが使う道具（`kinko-release`）。更新の署名の鍵を作り、DMG に署名する。アプリには入らない |
 | `Sources/Kinko/PDF/` | PDF を見る画面（`PDFViewer`、PDFKit。見るだけで書き換えない） |
 | `Sources/Kinko/TextEditors/` | スペルチェックなどを切ったテキストエディタ（`PlainTextEditor`）、ライブプレビューの Markdown エディタ（`MarkdownEditor`、見た目は `MarkdownStyle`、背景の描画は `MarkdownLayoutManager`） |
-| `Sources/Kinko/Sheet/` | 表のエディタ。状態と操作（`SheetEditorModel` と `+Format` `+Editing` `+Clipboard`）、SwiftUI の外枠（`SheetEditor` `FormatBar` `BorderPanel`）、AppKit のグリッド（`SheetGridView`、座標は `SheetGeometry`、セルは `SheetCellsView` と `+Drawing`、見出しは `SheetHeaderViews`、右クリックは `SheetMenus`） |
+| `Sources/Kinko/Sheet/` | 表のエディタ。状態と操作（`SheetEditorModel` と `+Format` `+Editing` `+Clipboard`）、SwiftUI の外枠（`SheetEditor` `FormatBar` `BorderPanel`。書式バーの部品は `FormatBarControls`、フォントのメニューは `FontMenu`、ダークモードでの表の背景の設定は `SheetBackground`）、AppKit のグリッド（`SheetGridView`、座標は `SheetGeometry`、セルは `SheetCellsView` と `+Drawing`、見出しは `SheetHeaderViews`、右クリックは `SheetMenus`） |
 | `Sources/Kinko/Debug/` | 開発用の撮影と動作確認（`swift run Kinko --snapshot <出力先>`。DEBUG ビルドだけ） |
 | `Tests/KinkoCoreTests/` | KinkoCore のテスト。`Sources/KinkoCore/` と同じフォルダ分け |
 | `Resources/AppIcon.icon` | アプリアイコン（Icon Composer 形式。Xcode 付属の Icon Composer で開いて編集する） |
@@ -130,12 +130,16 @@ open build/Kinko.app
 ## 金庫の中身
 
 1 つの `.kinko` ファイルが 1 つの金庫で、中にフォルダとファイルを自由に作れる。
-フォルダの木を JSON にまとめ、まるごと 1 つの暗号文として保存する。
+フォルダの木と中身を 1 つの平文にまとめ、まるごと 1 つの暗号文として保存する（`Sources/KinkoCore/Workspace/Workspace+Storage.swift`）。
 
 - ファイル名・ファイル数・各ファイルの大きさも暗号文の中に隠れる（ファイルごとに暗号化してディスクに並べる方式だと、これらは外から見える）
-- 代わりに、保存のたびに金庫全体を暗号化し直す。テキストのメモなら一瞬だが、大きな画像などを入れる用途には向かない
+- 代わりに、保存のたびに金庫全体を暗号化し直す。100 MB の金庫で、保存は 0.24 秒、開くのは 0.31 秒（M2・リリースビルド。開くときはこのほかに Argon2id の 0.47 秒）
+- 保存は裏で行う（`VaultWriter`）。保存し始めた時点の中身の写しを平文にして暗号化し、書く。その間も編集でき、保存し始めてから変えた分は「未保存」のまま残る。書き込みは 1 つずつ順番に行うので、裏での保存とパスワードの変更が重なっても、古い鍵の版があとから上書きすることはない
+- 平文の形（形式 8）は `{"kinkoWorkspace":8,"metaLength":N,"meta":{木},"blobs":["Base64",…]}`。PDF などのバイト列は木の JSON の外に Base64 で並べ、読むときは決まった位置から切り出す（JSON 全体を解析しない）。形式 7 までは木全体を 1 つの JSON にしていて、100 MB で組み立てと解析に 0.5 秒ずつかかっていた（形式 8 では 0.09 秒と 0.06 秒）
+- バイト列を Base64 にせずそのまま入れるともっと速いが、平文が JSON でなくなる。0.16 までのアプリは JSON として読めない平文を v0.1 の文字の金庫とみなして開き、保存すると中身を壊すので、全体を正しい JSON に保って「新しすぎる形式」として止まるようにしている
+- 圧縮はしない。写真・PDF・Word は中ですでに圧縮されていて縮まず（lzfse では 10 MB に 0.85 秒かかって逆に遅い）、縮む文字のメモはもともと小さい。暗号化の前の圧縮は、暗号文の大きさから中身の手がかりがもれる心配もある
 - v0.1 で作った金庫（本文がただのテキスト）は、開くと「メモ.txt」として取り込まれる
-- 中身の形式には番号があり、v0.12 で 6（PDF とフォント）、v0.13 で 7（文字の切り詰め）になった。新しい版で一度保存した金庫は、それより古い版のアプリでは開かない（古い版が知らない中身を落として保存するのを防ぐ）
+- 中身の形式には番号があり、v0.12 で 6（PDF とフォント）、v0.13 で 7（文字の切り詰め）、v0.17 で 8（バイト列を木の外に並べる形）になった。新しい版で一度保存した金庫は、それより古い版のアプリでは開かない（古い版が知らない中身を落として保存するのを防ぐ）
 - サイドバーの下のボタンで、新規ファイル・新規の表・新規フォルダ・読み込み・設定（⌘,）を開ける。ボタンにマウスを重ねると名前が出る（SwiftUI の `.help` は出るまでが遅く、置き場所によっては出ないので、小さなウィンドウで自前の札を出す）
 - サイドバーではドラッグ＆ドロップでフォルダへ移動できる。一番上の階層へは、一番上の金庫名の行へ落とす。ドラッグで運ぶのは項目の id だけで、名前や本文はペーストボードに載せない
 
@@ -205,7 +209,7 @@ SwiftPM はバイナリに SDK バージョンとして最小対応 OS（14.0）
 
 ## 守れるもの・守れないもの
 
-v0.16 時点。
+v0.17 時点。
 
 守れる：PC やストレージの盗難、バックアップや同期からの流出、ファイルの改ざん検知。
 
@@ -220,7 +224,7 @@ v0.16 時点。
 
 ## ロードマップ
 
-1. ✅ ファイル形式と暗号化コア、フォルダ構造のワークスペース、Markdown エディタ、表計算（書式・罫線・折り返し・並べ替え・検索）と .xlsx・CSV の読み書き、設定画面と失敗回数での削除、PDF の表示、DMG での配布と署名つきの自動アップデート（テスト 210 件。Given / When / Then で書き、入力と期待値の対応は引数つきのテストにまとめている）
+1. ✅ ファイル形式と暗号化コア、フォルダ構造のワークスペース、Markdown エディタ、表計算（書式・罫線・折り返し・並べ替え・検索）と .xlsx・CSV の読み書き、設定画面と失敗回数での削除、PDF の表示、DMG での配布と署名つきの自動アップデート（テスト 215 件。Given / When / Then で書き、入力と期待値の対応は引数つきのテストにまとめている）
 2. ✅ Argon2id による鍵導出（M2 で 1 回 0.43 秒）
 3. ✅ Secure Enclave によるこの Mac 専用の金庫と復旧コード、Touch ID、鍵の破棄による消去（複数の Mac への対応はまだ）
 4. 自動ロック・クリップボード消去などの編集時の守り

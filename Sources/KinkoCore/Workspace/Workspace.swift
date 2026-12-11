@@ -1,13 +1,14 @@
 import Foundation
 
-/// 金庫の中身。フォルダとファイルの木を JSON にして、まるごと 1 つの暗号文にする。
+/// 金庫の中身（フォルダとファイルの木）。まるごと 1 つの平文にして（Workspace+Storage.swift）、1 つの暗号文にする。
 /// ファイル名・ファイル数・各ファイルの大きさも暗号文の中に隠れる
 /// （ファイルごとに暗号化してディスクに並べる方式だと、これらは外から見えてしまう）
 public struct Workspace: Codable, Equatable, Sendable {
-  /// 2 で表（WorkspaceItem.sheet）が、3 でセルの書式（Sheet.styles）が、4 で折り返し・縦の配置・行の高さが、
+  /// 中身の形式のバージョン。2 で表（WorkspaceItem.sheet）が、3 でセルの書式（Sheet.styles）が、4 で折り返し・縦の配置・行の高さが、
   /// 5 で罫線の種類と色が、6 で PDF（WorkspaceItem.data）とフォントの種類・大きさが加わった
-  /// （形式 5 までのアプリは PDF を空のテキストとして読み、保存すると中身を落とす）、7 で文字の切り詰め（CellStyle.clips）が加わった
-  public static let currentVersion = 7
+  /// （形式 5 までのアプリは PDF を空のテキストとして読み、保存すると中身を落とす）、7 で文字の切り詰め（CellStyle.clips）が加わった。
+  /// 8 で PDF などのバイト列を、木の JSON の外に並べる形になった（開く・保存するのが速くなる）
+  public static let currentVersion = 8
 
   /// 中身が Kinko のワークスペースであることと、その形式のバージョン
   public var kinkoWorkspace = Workspace.currentVersion
@@ -15,33 +16,6 @@ public struct Workspace: Codable, Equatable, Sendable {
 
   public init(items: [WorkspaceItem] = []) {
     self.items = items.sortedForDisplay()
-  }
-
-  // MARK: - 読み書き
-
-  public func encoded() throws -> Data {
-    try JSONEncoder().encode(self)
-  }
-
-  /// 復号した本文からワークスペースを作る。
-  /// v0.1 の金庫は本文がただのテキストなので、1 つのファイルとして取り込む
-  public static func decode(_ plaintext: Data) throws -> Workspace {
-    if plaintext.isEmpty { return Workspace() }
-    if let probe = try? JSONDecoder().decode(VersionProbe.self, from: plaintext) {
-      // 知らない新しい形式を開いて保存すると、知らない中身（古い版にとっての表など）を落として壊すので開かない
-      guard (1...currentVersion).contains(probe.kinkoWorkspace) else {
-        throw WorkspaceError.unsupportedVersion(probe.kinkoWorkspace)
-      }
-      var workspace = try JSONDecoder().decode(Workspace.self, from: plaintext)
-      // 次に保存するときは今の形式で書く。古い版のアプリはこれを開かなくなり、表を消さずに済む
-      workspace.kinkoWorkspace = currentVersion
-      return workspace
-    }
-    return Workspace(items: [.file("メモ.txt", text: String(decoding: plaintext, as: UTF8.self))])
-  }
-
-  private struct VersionProbe: Decodable {
-    var kinkoWorkspace: Int
   }
 
   // MARK: - 探す
@@ -196,73 +170,9 @@ public struct Workspace: Codable, Equatable, Sendable {
   }
 }
 
-public struct WorkspaceItem: Codable, Equatable, Identifiable, Sendable {
-  public var id: UUID
-  public var name: String
-  /// フォルダなら中身（空でも nil ではない）、ファイルなら nil
-  public var children: [WorkspaceItem]?
-  /// ファイルの本文。フォルダと表では空
-  public var text: String
-  /// 表のファイルなら中身。テキストのファイルとフォルダでは nil。
-  /// 種類は作ったときに決まり、名前（拡張子）を変えても変わらない
-  public var sheet: Workbook?
-  /// PDF の中身（そのままのバイト列）。PDF でなければ nil。見るだけで、金庫の中では書き換えない
-  public var data: Data?
-
-  public var isFolder: Bool { children != nil }
-  public var isSheet: Bool { sheet != nil }
-  public var isPDF: Bool { data != nil }
-
-  public static func file(_ name: String, text: String = "") -> WorkspaceItem {
-    WorkspaceItem(id: UUID(), name: name, children: nil, text: text)
-  }
-
-  public static func sheet(_ name: String, workbook: Workbook = Workbook()) -> WorkspaceItem {
-    WorkspaceItem(id: UUID(), name: name, children: nil, text: "", sheet: workbook)
-  }
-
-  public static func pdf(_ name: String, data: Data) -> WorkspaceItem {
-    WorkspaceItem(id: UUID(), name: name, children: nil, text: "", data: data)
-  }
-
-  public static func folder(_ name: String, children: [WorkspaceItem] = []) -> WorkspaceItem {
-    WorkspaceItem(id: UUID(), name: name, children: children.sortedForDisplay(), text: "")
-  }
-
-  /// 中身は同じで、自分と中の項目すべてに新しい id を付けたもの
-  func duplicated() -> WorkspaceItem {
-    var copy = self
-    copy.id = UUID()
-    copy.children = children?.map { $0.duplicated() }
-    return copy
-  }
-}
-
-public enum WorkspaceError: Error, Equatable, LocalizedError {
-  case unsupportedVersion(Int)
-  case invalidName
-  case duplicateName(String)
-  case notFound
-  case notAFolder
-  case cannotMoveIntoItself
-  case invalidSheetName
-
-  public var errorDescription: String? {
-    switch self {
-    case .unsupportedVersion(let v): "このアプリより新しい形式の金庫です（形式 \(v)）。アプリを更新してください。"
-    case .invalidName: "その名前は使えません。空の名前や「/」を含む名前は付けられません。"
-    case .duplicateName(let name): "「\(name)」はすでにあります。"
-    case .notFound: "項目が見つかりません。"
-    case .notAFolder: "フォルダではありません。"
-    case .cannotMoveIntoItself: "フォルダを、そのフォルダ自身の中へは移動できません。"
-    case .invalidSheetName: "そのシート名は使えません。31 文字以内で、[ ] : * ? / \\ は使えません。"
-    }
-  }
-}
-
 extension [WorkspaceItem] {
   /// フォルダを先に、その中は Finder と同じ並び（数字は数として比べる）
-  fileprivate func sortedForDisplay() -> [WorkspaceItem] {
+  func sortedForDisplay() -> [WorkspaceItem] {
     sorted { a, b in
       if a.isFolder != b.isFolder { return a.isFolder }
       return a.name.localizedStandardCompare(b.name) == .orderedAscending

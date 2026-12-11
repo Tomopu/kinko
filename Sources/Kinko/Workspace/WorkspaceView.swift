@@ -22,7 +22,7 @@ struct WorkspaceView: View {
     } detail: {
       detail
     }
-    .navigationTitle(url.lastPathComponent + (session.isDirty ? " — 未保存" : ""))
+    .navigationTitle(url.lastPathComponent + (session.isSaving ? " — 保存中…" : session.isDirty ? " — 未保存" : ""))
     .toolbar {
       ToolbarItemGroup(placement: .primaryAction) {
         if let id = session.selection, session.workspace.item(id)?.isMarkdown == true {
@@ -52,8 +52,7 @@ struct WorkspaceView: View {
     }
     .confirmationDialog("保存していない変更があります", isPresented: $isConfirmingLock) {
       Button("保存してロック") {
-        session.save()
-        if !session.isDirty { session.lock() }
+        Task { if await session.saveNow() { session.lock() } }
       }
       Button("保存せずにロック", role: .destructive) { session.lock() }
     }
@@ -251,97 +250,6 @@ struct WorkspaceView: View {
   }
 }
 
-/// 金庫そのものを表す一番上の行。ここへ落とすと一番上の階層へ移す
-private struct RootRow: View {
-  @Environment(VaultSession.self) private var session
-  let title: String
-
-  @State private var isTargeted = false
-
-  var body: some View {
-    Label(title, systemImage: "lock.shield")
-      .fontWeight(.semibold)
-      .lineLimit(1)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(Rectangle())
-      .dropDestination(for: ItemReference.self) { references, _ in
-        guard let reference = references.first else { return false }
-        return session.move(reference.id, to: nil)
-      } isTargeted: { isTargeted = $0 }
-      .background {
-        if isTargeted {
-          RoundedRectangle(cornerRadius: 6)
-            .fill(Color.accentColor.opacity(0.25))
-            .padding(-4)
-        }
-      }
-  }
-}
-
-/// フォルダとファイルの木。フォルダは名前をクリックしても開け閉めできる
-private struct SidebarTree: View {
-  let items: [WorkspaceItem]
-  @Binding var expanded: Set<WorkspaceItem.ID>
-
-  var body: some View {
-    ForEach(items) { item in
-      if let children = item.children {
-        DisclosureGroup(isExpanded: isExpanded(item.id)) {
-          SidebarTree(items: children, expanded: $expanded)
-        } label: {
-          SidebarRow(item: item) { expanded.formSymmetricDifference([item.id]) }
-        }
-      } else {
-        SidebarRow(item: item)
-      }
-    }
-  }
-
-  private func isExpanded(_ id: WorkspaceItem.ID) -> Binding<Bool> {
-    Binding(get: { expanded.contains(id) }, set: { if $0 { expanded.insert(id) } else { expanded.remove(id) } })
-  }
-}
-
-/// サイドバーの 1 行。ドラッグでき、フォルダの上に落とせばその中へ、ファイルの上に落とせばそのファイルと同じフォルダへ移す
-private struct SidebarRow: View {
-  @Environment(VaultSession.self) private var session
-  let item: WorkspaceItem
-  /// フォルダの名前をクリックしたときに開け閉めする
-  var toggle: (() -> Void)?
-
-  @State private var isTargeted = false
-
-  var body: some View {
-    Label(item.name, systemImage: item.symbolName)
-      .lineLimit(1)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(Rectangle())
-      // クリックを受け取るとリストが行を選ばなくなるので、選ぶのもここでする
-      .simultaneousGesture(
-        TapGesture().onEnded {
-          session.selection = item.id
-          toggle?()
-        }, isEnabled: toggle != nil)
-      .draggable(ItemReference(id: item.id)) {
-        Label(item.name, systemImage: item.symbolName)
-          .padding(6)
-      }
-      .dropDestination(for: ItemReference.self) { references, _ in
-        guard let reference = references.first else { return false }
-        return session.move(reference.id, to: session.workspace.folderForNewItem(selection: item.id))
-      } isTargeted: { targeted in
-        isTargeted = targeted && item.isFolder
-      }
-      .background {
-        if isTargeted {
-          RoundedRectangle(cornerRadius: 6)
-            .fill(Color.accentColor.opacity(0.25))
-            .padding(-4)
-        }
-      }
-  }
-}
-
 private enum NamePrompt: Equatable {
   case newFile
   case newSheet
@@ -370,17 +278,4 @@ extension Notification.Name {
   static let kinkoNewFolder = Notification.Name("kinkoNewFolder")
   static let kinkoNewSheet = Notification.Name("kinkoNewSheet")
   static let kinkoLock = Notification.Name("kinkoLock")
-}
-
-extension WorkspaceItem {
-  var isMarkdown: Bool {
-    ["md", "markdown"].contains((name as NSString).pathExtension.lowercased())
-  }
-
-  /// 中に線のない、形だけのアイコンにする（一覧が細かい模様だらけにならないように）
-  var symbolName: String {
-    if isFolder { return "folder" }
-    if isPDF { return "book.closed" }
-    return isSheet ? "tablecells" : "doc"
-  }
 }
